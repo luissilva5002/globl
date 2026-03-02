@@ -10,67 +10,107 @@ class CameraRollScreen extends StatefulWidget {
 
 class _CameraRollScreenState extends State<CameraRollScreen> {
   List<AssetEntity> _cameraPhotos = [];
+  AssetPathEntity? _cameraAlbum;
   bool _isLoading = true;
+  bool _isExtractingFiles = false; // Used when "Add All" is clicked
+  int _currentPage = 0; // Keeps track of how many pages of 100 we loaded
 
   @override
   void initState() {
     super.initState();
-    _loadCameraFolder();
+    _initCameraFolder();
   }
 
-  Future<void> _loadCameraFolder() async {
-    // 1. Request permission to access the raw photo database
+  Future<void> _initCameraFolder() async {
     final PermissionState ps = await PhotoManager.requestPermissionExtend();
     if (!ps.hasAccess) {
       setState(() => _isLoading = false);
       return;
     }
 
-    // 2. Get all photo albums on the device
     List<AssetPathEntity> albums = await PhotoManager.getAssetPathList(
       type: RequestType.image,
+      hasAll: true,
     );
 
-    // 3. Find the "Camera" folder (usually called "Camera" or "Recent")
-    AssetPathEntity? cameraAlbum;
     for (var album in albums) {
-      if (album.name == "Camera" || album.name == "Recent") {
-        cameraAlbum = album;
+      if (album.name == "Camera") {
+        _cameraAlbum = album;
         break;
       }
     }
 
-    if (cameraAlbum != null) {
-      // 4. Fetch the last 100 photos from the Camera folder
-      final List<AssetEntity> photos = await cameraAlbum.getAssetListPaged(
-        page: 0,
-        size: 100,
-      );
-      setState(() {
-        _cameraPhotos = photos;
-        _isLoading = false;
-      });
+    if (_cameraAlbum != null) {
+      await _loadMorePhotos();
     } else {
       setState(() => _isLoading = false);
     }
   }
 
-  Future<void> _onPhotoSelected(AssetEntity asset) async {
-    // 5. CRITICAL STEP: Request the 'originFile' to bypass gallery stripping!
-    File? rawFile = await asset.originFile;
+  // Fetches the next 100 photos when the "+" button is pressed
+  Future<void> _loadMorePhotos() async {
+    if (_cameraAlbum == null) return;
 
-    if (rawFile != null) {
-      // Return the raw file path back to your HomeScreen
-      Navigator.pop(context, rawFile.path);
+    setState(() => _isLoading = true);
+
+    final List<AssetEntity> newPhotos = await _cameraAlbum!.getAssetListPaged(
+      page: _currentPage,
+      size: 100,
+    );
+
+    setState(() {
+      _cameraPhotos.addAll(newPhotos);
+      _currentPage++;
+      _isLoading = false;
+    });
+  }
+
+  // The new Bulk Import Function
+  Future<void> _addAllPhotosToMap() async {
+    setState(() => _isExtractingFiles = true);
+
+    List<String> rawFilePaths = [];
+
+    // Extract the raw file path for every single photo on the screen
+    for (var asset in _cameraPhotos) {
+      File? rawFile = await asset.originFile;
+      if (rawFile != null) {
+        rawFilePaths.add(rawFile.path);
+      }
     }
+
+    // Return the entire list of paths back to the HomeScreen
+    Navigator.pop(context, rawFilePaths);
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text("Camera Roll")),
-      body: _isLoading
+      appBar: AppBar(
+        title: Text("Camera Roll (${_cameraPhotos.length})"),
+        actions: [
+          // The "+" button to load the next 100 photos
+          IconButton(
+            icon: Icon(Icons.add_circle_outline),
+            tooltip: "Load more photos",
+            onPressed: _isLoading ? null : _loadMorePhotos,
+          ),
+        ],
+      ),
+      // A large floating button to sync everything at once
+      floatingActionButton: _cameraPhotos.isNotEmpty
+          ? FloatingActionButton.extended(
+        onPressed: _isExtractingFiles ? null : _addAllPhotosToMap,
+        icon: _isExtractingFiles
+            ? SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white))
+            : Icon(Icons.sync),
+        label: Text(_isExtractingFiles ? "Extracting..." : "Add All to Map"),
+      )
+          : null,
+      body: _isLoading && _cameraPhotos.isEmpty
           ? Center(child: CircularProgressIndicator())
+          : _cameraPhotos.isEmpty
+          ? Center(child: Text("No original camera photos found."))
           : GridView.builder(
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: 3,
@@ -80,14 +120,11 @@ class _CameraRollScreenState extends State<CameraRollScreen> {
         itemCount: _cameraPhotos.length,
         itemBuilder: (context, index) {
           final asset = _cameraPhotos[index];
-          return GestureDetector(
-            onTap: () => _onPhotoSelected(asset),
-            child: AssetEntityImage(
-              asset,
-              isOriginal: false, // Load small thumbnail for UI speed
-              thumbnailSize: ThumbnailSize.square(200),
-              fit: BoxFit.cover,
-            ),
+          return AssetEntityImage(
+            asset,
+            isOriginal: false,
+            thumbnailSize: ThumbnailSize.square(200),
+            fit: BoxFit.cover,
           );
         },
       ),

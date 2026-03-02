@@ -45,7 +45,7 @@ class _MapScreenState extends State<MapScreen> {
               point: LatLng(photo.latitude!, photo.longitude!),
               width: 40,
               height: 40,
-              child: Icon(Icons.location_on, color: Colors.red, size: 40),
+              child: const Icon(Icons.location_on, color: Colors.red, size: 40),
             )).toList(),
           ),
         ],
