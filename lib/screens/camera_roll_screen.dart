@@ -10,109 +10,117 @@ class CameraRollScreen extends StatefulWidget {
 
 class _CameraRollScreenState extends State<CameraRollScreen> {
   List<AssetEntity> _cameraPhotos = [];
-  AssetPathEntity? _cameraAlbum;
   bool _isLoading = true;
-  bool _isExtractingFiles = false; // Used when "Add All" is clicked
-  int _currentPage = 0; // Keeps track of how many pages of 100 we loaded
+  PermissionState? _permissionState; // Track the current permission
 
   @override
   void initState() {
     super.initState();
-    _initCameraFolder();
+    _loadCameraFolder();
   }
 
-  Future<void> _initCameraFolder() async {
-    final PermissionState ps = await PhotoManager.requestPermissionExtend();
+  Future<void> _loadCameraFolder() async {
+    setState(() => _isLoading = true);
+
+    // 1. Request/Check permission
+    PermissionState ps = await PhotoManager.requestPermissionExtend();
+
+    // If the user previously picked "Select Photos", this opens the system popup again
+    // so they can add more photos to the "allowed" list.
+    if (ps == PermissionState.limited) {
+      await PhotoManager.presentLimited();
+      // Re-check permission after they close the system popup
+      ps = await PhotoManager.requestPermissionExtend();
+    }
+
     if (!ps.hasAccess) {
       setState(() => _isLoading = false);
       return;
     }
 
+    // 2. Fetch the albums
     List<AssetPathEntity> albums = await PhotoManager.getAssetPathList(
       type: RequestType.image,
-      hasAll: true,
+      onlyAll: false,
     );
 
+    AssetPathEntity? cameraAlbum;
     for (var album in albums) {
+      // Look specifically for the Camera folder
       if (album.name == "Camera") {
-        _cameraAlbum = album;
+        cameraAlbum = album;
         break;
       }
     }
 
-    if (_cameraAlbum != null) {
-      await _loadMorePhotos();
+    if (cameraAlbum != null) {
+      // FIX: Use assetCountAsync with 'await' instead of assetCount
+      final int totalCount = await cameraAlbum.assetCountAsync;
+
+      final List<AssetEntity> photos = await cameraAlbum.getAssetListPaged(
+        page: 0,
+        size: totalCount, // This now gets EVERYTHING in that folder
+      );
+
+      setState(() {
+        _cameraPhotos = photos;
+        _isLoading = false;
+      });
     } else {
       setState(() => _isLoading = false);
     }
   }
+  // =============================================================
+  // THE MAGIC FIX: Re-opens the phone's native permission popup!
+  // =============================================================
+  Future<void> _openPhoneNativePicker() async {
+    if (_permissionState == PermissionState.limited) {
+      // This command forces the OS to show that exact native popup again!
+      await PhotoManager.presentLimited();
 
-  // Fetches the next 100 photos when the "+" button is pressed
-  Future<void> _loadMorePhotos() async {
-    if (_cameraAlbum == null) return;
-
-    setState(() => _isLoading = true);
-
-    final List<AssetEntity> newPhotos = await _cameraAlbum!.getAssetListPaged(
-      page: _currentPage,
-      size: 100,
-    );
-
-    setState(() {
-      _cameraPhotos.addAll(newPhotos);
-      _currentPage++;
-      _isLoading = false;
-    });
+      // Once you pick more photos and close the OS popup, reload the screen!
+      await _loadCameraFolder();
+    } else {
+      // If you already gave "All Photos" permission previously, the OS won't show the popup.
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("App already has access to all photos. They are in the grid below.")),
+      );
+    }
   }
 
-  // The new Bulk Import Function
-  Future<void> _addAllPhotosToMap() async {
-    setState(() => _isExtractingFiles = true);
+  Future<void> _onPhotoSelected(AssetEntity asset) async {
+    File? rawFile = await asset.originFile;
 
-    List<String> rawFilePaths = [];
-
-    // Extract the raw file path for every single photo on the screen
-    for (var asset in _cameraPhotos) {
-      File? rawFile = await asset.originFile;
-      if (rawFile != null) {
-        rawFilePaths.add(rawFile.path);
-      }
+    if (rawFile != null) {
+      Navigator.pop(context, rawFile.path);
     }
-
-    // Return the entire list of paths back to the HomeScreen
-    Navigator.pop(context, rawFilePaths);
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text("Camera Roll (${_cameraPhotos.length})"),
+        title: const Text("Camera Roll"),
         actions: [
-          // The "+" button to load the next 100 photos
+          // WE ADD A BUTTON HERE TO MANUALLY TRIGGER THE OS POPUP
           IconButton(
-            icon: Icon(Icons.add_circle_outline),
-            tooltip: "Load more photos",
-            onPressed: _isLoading ? null : _loadMorePhotos,
+            icon: const Icon(Icons.add_photo_alternate),
+            tooltip: "Select more photos from device",
+            onPressed: _openPhoneNativePicker,
           ),
         ],
       ),
-      // A large floating button to sync everything at once
-      floatingActionButton: _cameraPhotos.isNotEmpty
-          ? FloatingActionButton.extended(
-        onPressed: _isExtractingFiles ? null : _addAllPhotosToMap,
-        icon: _isExtractingFiles
-            ? SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white))
-            : Icon(Icons.sync),
-        label: Text(_isExtractingFiles ? "Extracting..." : "Add All to Map"),
-      )
-          : null,
-      body: _isLoading && _cameraPhotos.isEmpty
-          ? Center(child: CircularProgressIndicator())
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
           : _cameraPhotos.isEmpty
-          ? Center(child: Text("No original camera photos found."))
+          ? Center(
+        child: ElevatedButton(
+          onPressed: _openPhoneNativePicker,
+          child: const Text("Select Photos from Phone"),
+        ),
+      )
           : GridView.builder(
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: 3,
           crossAxisSpacing: 2,
           mainAxisSpacing: 2,
@@ -120,11 +128,14 @@ class _CameraRollScreenState extends State<CameraRollScreen> {
         itemCount: _cameraPhotos.length,
         itemBuilder: (context, index) {
           final asset = _cameraPhotos[index];
-          return AssetEntityImage(
-            asset,
-            isOriginal: false,
-            thumbnailSize: ThumbnailSize.square(200),
-            fit: BoxFit.cover,
+          return GestureDetector(
+            onTap: () => _onPhotoSelected(asset),
+            child: AssetEntityImage(
+              asset,
+              isOriginal: false,
+              thumbnailSize: const ThumbnailSize.square(200),
+              fit: BoxFit.cover,
+            ),
           );
         },
       ),
